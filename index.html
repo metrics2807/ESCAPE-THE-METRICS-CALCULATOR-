@@ -1,1 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HFT Monte Carlo Simulator | HQL</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    :root { --bg: #0b0e14; --card: #151922; --text: #e2e8f0; --accent: #38bdf8; --danger: #ef4444; --success: #10b981; }
+    body { font-family: system-ui, sans-serif; background: var(--bg); color: var(--text); margin: 0; padding: 20px; }
+    .container { max-width: 960px; margin: auto; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .card { background: var(--card); padding: 16px; border-radius: 10px; border: 1px solid #262c3a; }
+    label { display: block; font-size: 0.78rem; color: #94a3b8; margin-bottom: 4px; }
+    input { width: 100%; box-sizing: border-box; background: #0b0e14; color: #fff; border: 1px solid #334155; padding: 8px; border-radius: 6px; font-size: 0.9rem; }
+    button { width: 100%; padding: 12px; background: var(--accent); color: #000; font-weight: 700; border: none; border-radius: 8px; cursor: pointer; font-size: 0.95rem; }
+    button:hover { opacity: 0.9; }
+    .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin: 16px 0; }
+    .metric-val { font-size: 1.3rem; font-weight: 700; margin-top: 4px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h2>HFT / Scalping Monte Carlo Simulator</h2>
+    <div class="card">
+      <div class="grid">
+        <div><label>Starting Capital ($)</label><input id="capital" type="number" value="1000" /></div>
+        <div><label>Win Rate (%)</label><input id="winRate" type="number" value="40" step="0.5" /></div>
+        <div><label>Payoff Ratio (R:R)</label><input id="rr" type="number" value="2.5" step="0.1" /></div>
+        <div><label>Risk per Trade (%)</label><input id="risk" type="number" value="1.0" step="0.1" /></div>
+        <div><label>Trades per Run</label><input id="trades" type="number" value="250" /></div>
+        <div><label>Friction (R per trade)</label><input id="friction" type="number" value="0.05" step="0.01" /></div>
+        <div><label>Iterations (Runs)</label><input id="sims" type="number" value="500" /></div>
+        <div><label>Ruin Drawdown (%)</label><input id="ruin" type="number" value="10" step="1" /></div>
+      </div>
+      <button onclick="runMonteCarlo()">Run Monte Carlo Simulation</button>
+    </div>
+
+    <div class="metrics">
+      <div class="card"><label>Median Final Balance</label><div class="metric-val" id="mMedian">-</div></div>
+      <div class="card"><label>95th Percentile (Best)</label><div class="metric-val" style="color:var(--success)" id="mBest">-</div></div>
+      <div class="card"><label>5th Percentile (Worst)</label><div class="metric-val" style="color:var(--danger)" id="mWorst">-</div></div>
+      <div class="card"><label>Avg Max Drawdown</label><div class="metric-val" id="mDD">-</div></div>
+      <div class="card"><label>Probability of Ruin</label><div class="metric-val" style="color:var(--danger)" id="mRuin">-</div></div>
+    </div>
+
+    <div class="card">
+      <canvas id="mcChart" height="120"></canvas>
+    </div>
+  </div>
+
+  <script>
+    let chart;
+    function runMonteCarlo() {
+      const C0 = parseFloat(document.getElementById('capital').value);
+      const p = parseFloat(document.getElementById('winRate').value) / 100;
+      const rr = parseFloat(document.getElementById('rr').value);
+      const r = parseFloat(document.getElementById('risk').value) / 100;
+      const N = parseInt(document.getElementById('trades').value);
+      const friction = parseFloat(document.getElementById('friction').value);
+      const M = parseInt(document.getElementById('sims').value);
+      const ruinLimit = parseFloat(document.getElementById('ruin').value) / 100;
+
+      const finalBalances = [];
+      const maxDrawdowns = [];
+      let ruinCount = 0;
+      const sampleCurves = [];
+
+      for (let i = 0; i < M; i++) {
+        let eq = C0;
+        let peak = C0;
+        let maxDD = 0;
+        let ruined = false;
+        const curve = [C0];
+
+        for (let t = 0; t < N; t++) {
+          const isWin = Math.random() < p;
+          const rOutcome = isWin ? (rr - friction) : (-1 - friction);
+          eq = eq * (1 + r * rOutcome);
+          if (eq <= 0) eq = 0;
+          if (eq > peak) peak = eq;
+          const dd = (peak - eq) / peak;
+          if (dd > maxDD) maxDD = dd;
+          if (dd >= ruinLimit) ruined = true;
+          if (i < 25) curve.push(eq);
+        }
+        finalBalances.push(eq);
+        maxDrawdowns.push(maxDD);
+        if (ruined) ruinCount++;
+        if (i < 25) sampleCurves.push(curve);
+      }
+
+      finalBalances.sort((a, b) => a - b);
+      const median = finalBalances[Math.floor(M * 0.5)];
+      const p5 = finalBalances[Math.floor(M * 0.05)];
+      const p95 = finalBalances[Math.floor(M * 0.95)];
+      const avgDD = (maxDrawdowns.reduce((a, b) => a + b, 0) / M) * 100;
+      const ruinProb = (ruinCount / M) * 100;
+
+      document.getElementById('mMedian').innerText = `$${median.toLocaleString(undefined, {maximumFractionDigits:0})}`;
+      document.getElementById('mBest').innerText = `$${p95.toLocaleString(undefined, {maximumFractionDigits:0})}`;
+      document.getElementById('mWorst').innerText = `$${p5.toLocaleString(undefined, {maximumFractionDigits:0})}`;
+      document.getElementById('mDD').innerText = `${avgDD.toFixed(1)}%`;
+      document.getElementById('mRuin').innerText = `${ruinProb.toFixed(1)}%`;
+
+      const labels = Array.from({ length: N + 1 }, (_, i) => i);
+      const datasets = sampleCurves.map((c, idx) => ({
+        label: `Run ${idx + 1}`,
+        data: c,
+        borderColor: 'rgba(56, 189, 248, 0.25)',
+        borderWidth: 1,
+        pointRadius: 0,
+        fill: false
+      }));
+
+      if (chart) chart.destroy();
+      chart = new Chart(document.getElementById('mcChart'), {
+        type: 'line',
+        data: { labels, datasets },
+        options: {
+          plugins: { legend: { display: false } },
+          scales: {
+            x: { title: { display: true, text: 'Trades', color: '#94a3b8' }, ticks: { color: '#94a3b8' } },
+            y: { title: { display: true, text: 'Equity ($)', color: '#94a3b8' }, ticks: { color: '#94a3b8' } }
+          }
+        }
+      });
+    }
+    runMonteCarlo();
+  </script>
+</body>
+</html>
 
